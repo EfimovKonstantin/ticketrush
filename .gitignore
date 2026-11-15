@@ -1,0 +1,17 @@
+# Секреты
+.env
+certs/
+acme/
+backups/
+loadtest/results/
+__pycache__/
+*.pyc
+.venv/
+.idea/
+.vscode/
+# тесты
+/screenshots/
+/evidence/
+# misc
+/docs/
+/CLAUDE.md

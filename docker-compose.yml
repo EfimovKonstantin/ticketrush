@@ -1,0 +1,420 @@
+# =====================================================================
+#  TicketRush — сервис бронирования билетов (микросервисная архитектура)
+#
+#  Сегменты сети (каждый — отдельная docker-сеть со своей подсетью):
+#    edge      10.10.1.0/24  — DMZ: только nginx, единственная точка входа из интернета
+#    app       10.10.2.0/24  — nginx <-> экземпляры API
+#    data      10.10.3.0/24  — клиенты БД/кэша <-> PostgreSQL, Redis
+#    mq        10.10.4.0/24  — сервисы <-> кластер RabbitMQ
+#    dbcluster 10.10.5.0/24  — служебный: репликация PostgreSQL, Patroni, etcd
+#  Все сегменты, кроме edge, internal: из них нет выхода в интернет.
+#  Трафик между контейнерами дополнительно фильтруется firewall'ом (firewall/fw.sh).
+# =====================================================================
+name: tickets
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }   # до 100 МБ логов на контейнер — флудом не стереть историю
+
+# Базовое усиление для наших сервисов: без root-возможностей, read-only ФС
+x-secure: &secure
+  restart: unless-stopped
+  logging: *logging
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  read_only: true
+  tmpfs: ["/tmp:size=16m"]
+
+x-api-env: &api-env
+  DATABASE_URL: "postgresql://tickets_api:${PG_API_PASSWORD}@pg1:5432,pg2:5432/tickets?target_session_attrs=read-write"
+  REDIS_URL: "redis://app:${REDIS_APP_PASSWORD}@redis:6379/0"
+  AMQP_URLS: "amqp://api:${RMQ_API_PASSWORD}@rmq1:5672/tickets?heartbeat=10,amqp://api:${RMQ_API_PASSWORD}@rmq2:5672/tickets?heartbeat=10,amqp://api:${RMQ_API_PASSWORD}@rmq3:5672/tickets?heartbeat=10"
+  ADMIN_EMAIL: ${ADMIN_EMAIL}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+  # откуда разрешено администрирование (вход под админом и /api/admin/*): сервер и SSH-туннель
+  ADMIN_ALLOWED_NETWORKS: ${ADMIN_ALLOWED_NETWORKS:-10.10.1.0/24}
+  CACHE_ENABLED: ${CACHE_ENABLED:-true}
+  PG_NODE_NAMES: "10.10.3.41=pg1,10.10.3.42=pg2"
+
+# Образ собирается один раз (в api-1), api-2 использует тот же образ
+x-api: &api
+  <<: *secure
+  image: tickets/api:latest
+  pull_policy: never
+  mem_limit: 256m
+  cpus: 1.0
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 60s
+  depends_on:
+    redis: { condition: service_healthy }
+    rmq-init: { condition: service_completed_successfully }
+
+x-pg-env: &pg-env
+  PATRONI_SUPERUSER_PASSWORD: ${PG_SUPERUSER_PASSWORD}
+  PATRONI_REPLICATION_PASSWORD: ${PG_REPLICATION_PASSWORD}
+  PATRONI_RESTAPI_USERNAME: patroni
+  PATRONI_RESTAPI_PASSWORD: ${PATRONI_API_PASSWORD}
+  PG_OWNER_PASSWORD: ${PG_OWNER_PASSWORD}
+  PG_API_PASSWORD: ${PG_API_PASSWORD}
+  PG_WORKER_PASSWORD: ${PG_WORKER_PASSWORD}
+  PG_BACKUP_PASSWORD: ${PG_BACKUP_PASSWORD}
+
+# Образ собирается один раз (в pg1), pg2 и backup используют тот же образ
+x-pg: &pg
+  image: tickets/postgres-patroni:17
+  pull_policy: never
+  restart: unless-stopped
+  logging: *logging
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  shm_size: 128m
+  mem_limit: 384m
+  cpus: 1.0
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8008/health"]
+    interval: 5s
+    timeout: 3s
+    retries: 5
+    start_period: 60s
+  depends_on: [etcd1, etcd2, etcd3]
+
+x-etcd-env: &etcd-env
+  ETCD_INITIAL_CLUSTER: "etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380"
+  ETCD_INITIAL_CLUSTER_STATE: new
+  ETCD_INITIAL_CLUSTER_TOKEN: tickets-etcd
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_DATA_DIR: /etcd-data
+
+x-etcd: &etcd
+  image: quay.io/coreos/etcd:v3.6.16@sha256:a9c7cc12156f4b26ca41f0b57ba5b76c45037ff6c1e47ea3d68cb7908d48a965
+  restart: unless-stopped
+  logging: *logging
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  mem_limit: 128m
+  cpus: 0.3
+  healthcheck:
+    test: ["CMD", "etcdctl", "endpoint", "health"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+
+x-rmq-env: &rmq-env
+  RABBITMQ_COOKIE: ${RMQ_ERLANG_COOKIE}
+  RABBITMQ_DEFAULT_USER: admin
+  RABBITMQ_DEFAULT_PASS: ${RMQ_ADMIN_PASSWORD}
+
+x-rmq: &rmq
+  image: rabbitmq:4.3.7-management-alpine@sha256:eb338b3fc8f5c251028c0022ac0de3fe1db2d599d1c6a08b45898f756f248881
+  restart: unless-stopped
+  logging: *logging
+  security_opt: ["no-new-privileges:true"]
+  entrypoint: ["/bin/sh", "/opt/tickets/entrypoint.sh"]
+  mem_limit: 512m
+  cpus: 0.7
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+    interval: 10s
+    timeout: 10s
+    retries: 6
+    start_period: 60s
+
+services:
+  # ------------------------------------------------------------ edge
+  frontend:
+    <<: *secure
+    build: ./services/frontend
+    image: tickets/frontend:latest
+    container_name: frontend
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    ports:
+      - "0.0.0.0:80:8080"     # только IPv4: иначе docker-proxy пускал бы IPv6-клиентов от имени 10.10.1.1
+      - "0.0.0.0:443:8443"
+    volumes:
+      - ./certs:/etc/nginx/certs:ro       # сертификат Let's Encrypt (или самоподписанный до его выпуска)
+      - ./acme:/var/www/acme:ro           # проверка домена Let's Encrypt (HTTP-01)
+    mem_limit: 128m
+    cpus: 1.0
+    ulimits:
+      nofile: { soft: 65535, hard: 65535 }
+    networks:
+      edge: { ipv4_address: 10.10.1.10 }
+      app: { ipv4_address: 10.10.2.10 }
+    depends_on: [api-1, api-2]
+
+  # ------------------------------------------------------------ приложение
+  api-1:
+    <<: *api
+    build: ./services/api
+    container_name: api-1
+    hostname: api-1
+    environment:
+      <<: *api-env
+      INSTANCE_NAME: api-1
+    networks:
+      app: { ipv4_address: 10.10.2.21 }
+      data: { ipv4_address: 10.10.3.21 }
+      mq: { ipv4_address: 10.10.4.21 }
+
+  api-2:
+    <<: *api
+    container_name: api-2
+    hostname: api-2
+    environment:
+      <<: *api-env
+      INSTANCE_NAME: api-2
+    networks:
+      app: { ipv4_address: 10.10.2.22 }
+      data: { ipv4_address: 10.10.3.22 }
+      mq: { ipv4_address: 10.10.4.22 }
+
+  worker:
+    <<: *secure
+    build: ./services/worker
+    image: tickets/worker:latest
+    container_name: worker
+    environment:
+      INSTANCE_NAME: worker
+      DATABASE_URL: "postgresql://tickets_worker:${PG_WORKER_PASSWORD}@pg1:5432,pg2:5432/tickets?target_session_attrs=read-write"
+      AMQP_URLS: "amqp://worker:${RMQ_WORKER_PASSWORD}@rmq1:5672/tickets?heartbeat=10,amqp://worker:${RMQ_WORKER_PASSWORD}@rmq2:5672/tickets?heartbeat=10,amqp://worker:${RMQ_WORKER_PASSWORD}@rmq3:5672/tickets?heartbeat=10"
+      PROCESSING_DELAY_SEC: "1.5"
+      PREFETCH: "10"
+    mem_limit: 192m
+    cpus: 0.5
+    networks:
+      data: { ipv4_address: 10.10.3.31 }
+      mq: { ipv4_address: 10.10.4.31 }
+    depends_on:
+      rmq-init: { condition: service_completed_successfully }
+
+  notifier:
+    <<: *secure
+    build: ./services/notifier
+    image: tickets/notifier:latest
+    container_name: notifier
+    environment:
+      INSTANCE_NAME: notifier
+      AMQP_URLS: "amqp://notifier:${RMQ_NOTIFIER_PASSWORD}@rmq1:5672/tickets?heartbeat=10,amqp://notifier:${RMQ_NOTIFIER_PASSWORD}@rmq2:5672/tickets?heartbeat=10,amqp://notifier:${RMQ_NOTIFIER_PASSWORD}@rmq3:5672/tickets?heartbeat=10"
+    mem_limit: 128m
+    cpus: 0.3
+    networks:
+      mq: { ipv4_address: 10.10.4.32 }
+    depends_on:
+      rmq-init: { condition: service_completed_successfully }
+
+  # ------------------------------------------------------------ PostgreSQL (Patroni) + etcd
+  pg1:
+    <<: *pg
+    build: ./infra/postgres
+    container_name: pg1
+    hostname: pg1
+    environment:
+      <<: *pg-env
+      PATRONI_NAME: pg1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: 10.10.5.41:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: 10.10.5.41:5432
+    volumes:
+      - pg1-data:/var/lib/postgresql/data
+      - ./db:/opt/db:ro
+    networks:
+      data: { ipv4_address: 10.10.3.41 }
+      dbcluster: { ipv4_address: 10.10.5.41 }
+
+  pg2:
+    <<: *pg
+    container_name: pg2
+    hostname: pg2
+    environment:
+      <<: *pg-env
+      PATRONI_NAME: pg2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: 10.10.5.42:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: 10.10.5.42:5432
+    volumes:
+      - pg2-data:/var/lib/postgresql/data
+      - ./db:/opt/db:ro
+    networks:
+      data: { ipv4_address: 10.10.3.42 }
+      dbcluster: { ipv4_address: 10.10.5.42 }
+
+  etcd1:
+    <<: *etcd
+    container_name: etcd1
+    environment:
+      <<: *etcd-env
+      ETCD_NAME: etcd1
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
+    volumes: [etcd1-data:/etcd-data]
+    networks:
+      dbcluster: { ipv4_address: 10.10.5.81 }
+
+  etcd2:
+    <<: *etcd
+    container_name: etcd2
+    environment:
+      <<: *etcd-env
+      ETCD_NAME: etcd2
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
+    volumes: [etcd2-data:/etcd-data]
+    networks:
+      dbcluster: { ipv4_address: 10.10.5.82 }
+
+  etcd3:
+    <<: *etcd
+    container_name: etcd3
+    environment:
+      <<: *etcd-env
+      ETCD_NAME: etcd3
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd3:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
+    volumes: [etcd3-data:/etcd-data]
+    networks:
+      dbcluster: { ipv4_address: 10.10.5.83 }
+
+  # ------------------------------------------------------------ Redis
+  redis:
+    <<: *secure                 # без capabilities, read-only ФС, /tmp в памяти
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    container_name: redis
+    user: redis                 # сразу непривилегированный пользователь, root не нужен вообще
+    command: ["sh", "/usr/local/etc/redis/entrypoint.sh"]
+    environment:
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD}
+      REDIS_ADMIN_PASSWORD: ${REDIS_ADMIN_PASSWORD}
+    volumes:
+      - ./infra/redis:/usr/local/etc/redis:ro
+      - redis-data:/data
+    mem_limit: 192m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_ADMIN_PASSWORD\" redis-cli --user admin ping | grep -q PONG"]   # пароль через переменную, не в командной строке
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      data: { ipv4_address: 10.10.3.51 }
+
+  # ------------------------------------------------------------ RabbitMQ (кластер из 3 узлов)
+  # Узлы стартуют одновременно: peer discovery (classic_config) сам выбирает seed-узел
+  # и собирает из них один кластер.
+  rmq1:
+    <<: *rmq
+    container_name: rmq1
+    hostname: rmq1
+    environment: *rmq-env
+    volumes:
+      - ./infra/rabbitmq/entrypoint.sh:/opt/tickets/entrypoint.sh:ro
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-tickets.conf:ro
+      - rmq1-data:/var/lib/rabbitmq
+    networks:
+      mq: { ipv4_address: 10.10.4.71 }
+
+  rmq2:
+    <<: *rmq
+    container_name: rmq2
+    hostname: rmq2
+    environment: *rmq-env
+    volumes:
+      - ./infra/rabbitmq/entrypoint.sh:/opt/tickets/entrypoint.sh:ro
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-tickets.conf:ro
+      - rmq2-data:/var/lib/rabbitmq
+    networks:
+      mq: { ipv4_address: 10.10.4.72 }
+
+  rmq3:
+    <<: *rmq
+    container_name: rmq3
+    hostname: rmq3
+    environment: *rmq-env
+    volumes:
+      - ./infra/rabbitmq/entrypoint.sh:/opt/tickets/entrypoint.sh:ro
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-tickets.conf:ro
+      - rmq3-data:/var/lib/rabbitmq
+    networks:
+      mq: { ipv4_address: 10.10.4.73 }
+
+  # Однократная настройка брокера: пользователи, права, очереди
+  rmq-init:
+    build: ./infra/tools
+    image: tickets/tools:latest
+    container_name: rmq-init
+    restart: "no"
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    command: ["sh", "/opt/init.sh"]
+    environment:
+      RMQ_ADMIN_PASSWORD: ${RMQ_ADMIN_PASSWORD}
+      RMQ_API_PASSWORD: ${RMQ_API_PASSWORD}
+      RMQ_WORKER_PASSWORD: ${RMQ_WORKER_PASSWORD}
+      RMQ_NOTIFIER_PASSWORD: ${RMQ_NOTIFIER_PASSWORD}
+    volumes:
+      - ./infra/rabbitmq/init.sh:/opt/init.sh:ro
+    networks:
+      mq: { ipv4_address: 10.10.4.79 }
+    depends_on:
+      rmq1: { condition: service_healthy }
+      rmq2: { condition: service_healthy }
+      rmq3: { condition: service_healthy }
+
+  # ------------------------------------------------------------ резервное копирование
+  backup:
+    image: tickets/postgres-patroni:17
+    pull_policy: never
+    container_name: backup
+    restart: unless-stopped
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: postgres
+    entrypoint: ["bash", "/opt/backup/loop.sh"]
+    environment:
+      PG_BACKUP_PASSWORD: ${PG_BACKUP_PASSWORD}
+      BACKUP_INTERVAL_SEC: "21600"     # каждые 6 часов
+      BACKUP_KEEP: "14"                # храним 14 последних копий
+    volumes:
+      - ./infra/backup:/opt/backup:ro
+      - ./backups:/backups
+    mem_limit: 128m
+    cpus: 0.5
+    networks:
+      data: { ipv4_address: 10.10.3.61 }
+    depends_on: [pg1, pg2]
+
+networks:
+  edge:
+    driver_opts: { com.docker.network.bridge.name: br-edge }
+    ipam: { config: [{ subnet: 10.10.1.0/24, gateway: 10.10.1.1 }] }
+  app:
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: br-app }
+    ipam: { config: [{ subnet: 10.10.2.0/24, gateway: 10.10.2.1 }] }
+  data:
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: br-data }
+    ipam: { config: [{ subnet: 10.10.3.0/24, gateway: 10.10.3.1 }] }
+  mq:
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: br-mq }
+    ipam: { config: [{ subnet: 10.10.4.0/24, gateway: 10.10.4.1 }] }
+  dbcluster:
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: br-dbcluster }
+    ipam: { config: [{ subnet: 10.10.5.0/24, gateway: 10.10.5.1 }] }
+
+volumes:
+  pg1-data:
+  pg2-data:
+  etcd1-data:
+  etcd2-data:
+  etcd3-data:
+  redis-data:
+  rmq1-data:
+  rmq2-data:
+  rmq3-data:

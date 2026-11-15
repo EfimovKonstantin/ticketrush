@@ -1,0 +1,81 @@
+# Patroni: на каждом узле (pg1, pg2) следит за своим PostgreSQL и держит "лидер-ключ" в etcd.
+# Мастер продлевает ключ каждые loop_wait секунд. Если мастер умер, ключ истекает через ttl,
+# и реплика забирает его — становится новым мастером (promote).
+# Уникальные для узла параметры и пароли приходят из переменных окружения PATRONI_*.
+scope: tickets-pg
+namespace: /service/
+
+restapi:
+  listen: 0.0.0.0:8008
+  # connect_address и логин/пароль (для опасных операций: switchover, restart) — из env
+
+etcd3:
+  hosts:
+    - etcd1:2379
+    - etcd2:2379
+    - etcd3:2379
+
+bootstrap:
+  dcs:
+    ttl: 20                  # через сколько секунд без продления лидер считается мёртвым
+    loop_wait: 5
+    retry_timeout: 5
+    maximum_lag_on_failover: 1048576   # не повышать реплику, отставшую больше чем на 1 МБ WAL
+    synchronous_mode: true             # коммит ждёт подтверждения реплики → при переключении данные не теряются (RPO=0)
+    postgresql:
+      use_pg_rewind: true    # старый мастер после возвращения сам "перематывается" и становится репликой
+      use_slots: true
+      parameters:
+        max_connections: 100
+        shared_buffers: 64MB
+        effective_cache_size: 192MB
+        work_mem: 4MB
+        maintenance_work_mem: 32MB
+        wal_level: replica
+        hot_standby: "on"
+        wal_log_hints: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        wal_keep_size: 128MB
+        password_encryption: scram-sha-256
+        log_connections: "on"
+        log_min_duration_statement: 500   # логируем медленные запросы (> 0.5 с)
+  initdb:
+    - encoding: UTF8
+    - locale: C.UTF-8
+    - data-checksums
+    - auth-local: peer
+    - auth-host: scram-sha-256
+  post_bootstrap: /usr/local/bin/post_bootstrap.sh
+
+postgresql:
+  listen: 0.0.0.0:5432
+  data_dir: /var/lib/postgresql/data/pgdata
+  bin_dir: /usr/lib/postgresql/17/bin
+  pgpass: /tmp/pgpass
+  use_unix_socket: true
+  basebackup:
+    - checkpoint: fast     # реплика клонируется сразу, не дожидаясь планового checkpoint на мастере
+  authentication:
+    superuser:
+      username: postgres
+    replication:
+      username: replicator
+  parameters:
+    unix_socket_directories: /var/run/postgresql
+  # pg_hba — второй уровень контроля доступа (после firewall): кто, к какой БД, откуда
+  #   10.10.3.0/24 — сегмент data (клиенты БД), 10.10.5.0/24 — сегмент dbcluster (репликация)
+  pg_hba:
+    - local  all          all                                  peer
+    - host   all          postgres                 127.0.0.1/32  scram-sha-256
+    - host   replication  replicator               10.10.5.0/24  scram-sha-256
+    - host   all          postgres                 10.10.5.0/24  scram-sha-256
+    - host   tickets      tickets_api,tickets_worker 10.10.3.0/24 scram-sha-256
+    - host   tickets      tickets_backup,tickets_owner 10.10.3.61/32 scram-sha-256
+    - host   all          all                      0.0.0.0/0     reject
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

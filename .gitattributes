@@ -1,0 +1,6 @@
+# Скрипты и конфиги исполняются в Linux — всегда LF, даже при клонировании на Windows
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pptx binary
+*.pdf binary
