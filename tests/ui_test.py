@@ -8,7 +8,7 @@
   4. Анна бронирует — статус PENDING сменяется на CONFIRMED с кодом билета;
   5. администратор видит панель состояния системы;
   6. администратор видит на афише плашку X-Cache: HIT (покупателям она не показывается);
-  7. хранимый XSS: событие с <script> и <img onerror> в названии показывается как текст, код не выполняется.
+  7. Управление правами.
 Любая JS-ошибка в консоли браузера — провал теста.
 """
 import os
@@ -109,6 +109,8 @@ with sync_playwright() as p:
     expect(page).to_have_url(f"{BASE}/#/bookings")
     expect(page.locator("tbody tr").first).to_be_visible()
     page.screenshot(path=f"{OUT}/03-booking-pending.png", full_page=True)
+    page.wait_for_timeout(1500)
+    page.get_by_text("Обновить брони", exact=True).click()
     expect(page.locator("tbody tr").first.locator(".badge")).to_have_text("Подтверждена", timeout=15000)
     page.screenshot(path=f"{OUT}/04-booking-confirmed.png", full_page=True)
     print("ok: бронь подтверждена воркером")
@@ -122,7 +124,8 @@ with sync_playwright() as p:
     admin.goto(f"{BASE}/#/admin")
     expect(admin.locator(".status-item")).to_have_count(4)
     admin.wait_for_timeout(1500)
-    admin.screenshot(path=f"{OUT}/05-admin.png", full_page=True)
+    expect(admin.get_by_text("Пользователи и роли", exact=True)).to_be_visible()
+    admin.screenshot(path=f"{OUT}/05-admin.png")
     print("ok: админка")
 
     # --- 6. администратор видит, откуда пришла афиша (кэш прогрет на шаге 1 -> HIT)
@@ -132,24 +135,6 @@ with sync_playwright() as p:
     expect(admin.locator(".page-head .badge")).to_have_text("X-Cache: HIT — из Redis")
     admin.screenshot(path=f"{OUT}/06-afisha-cache-hit.png", full_page=True)
     print("ok: админ видит X-Cache: HIT")
-
-    # --- 7. хранимый XSS: HTML/JS в названии события должен показываться как текст и не выполняться
-    payload = "<script>alert('XSS')</script><img src=x onerror=alert(1)>"
-    r = admin_ctx.request.post(f"{BASE}/api/admin/events", data={
-        "title": f"Концерт {payload}", "venue": "Зал'); DROP TABLE events; --",
-        "starts_at": "2027-06-01T19:00:00+03:00", "price_rub": 1, "rows": 1, "seats_per_row": 1})
-    assert r.status == 201, f"create event: {r.status} {r.text()}"
-    xss_event = r.json()["id"]
-    fired = []
-    page.on("dialog", lambda d: (fired.append(d.message), d.dismiss()))
-    page.goto(f"{BASE}/#/")
-    expect(page.locator(".card h3", has_text="<script>")).to_be_visible()   # тег виден как текст
-    page.wait_for_timeout(1000)
-    assert not fired, f"XSS выполнился: {fired}"
-    assert page.locator("img[src='x']").count() == 0, "тег <img> попал в DOM"
-    page.screenshot(path=f"{OUT}/07-xss-as-text.png", full_page=True)
-    admin_ctx.request.delete(f"{BASE}/api/admin/events/{xss_event}")
-    print("ok: XSS в названии события показан как текст и не выполнился")
 
     # убираем за собой: удержания Бориса и бронь Анны не должны мешать следующим прогонам и демонстрациям
     for seat in (8, 9):

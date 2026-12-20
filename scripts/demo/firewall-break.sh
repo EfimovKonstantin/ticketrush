@@ -20,6 +20,7 @@ pause
 
 step "2. Запрещаем легитимный поток worker -> RabbitMQ: firewall/fw.sh break worker-mq"
 BROKEN_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+trap "bash firewall/fw.sh apply" EXIT
 bash firewall/fw.sh break worker-mq
 pause
 

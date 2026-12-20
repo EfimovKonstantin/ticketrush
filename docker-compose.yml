@@ -3,11 +3,11 @@
 #
 #  Сегменты сети (каждый — отдельная docker-сеть со своей подсетью):
 #    edge      10.10.1.0/24  — DMZ: только nginx, единственная точка входа из интернета
-#    app       10.10.2.0/24  — nginx <-> экземпляры API
+#    app       10.10.2.0/24  — nginx <-> HAProxy <-> три API
 #    data      10.10.3.0/24  — клиенты БД/кэша <-> PostgreSQL, Redis
 #    mq        10.10.4.0/24  — сервисы <-> кластер RabbitMQ
 #    dbcluster 10.10.5.0/24  — служебный: репликация PostgreSQL, Patroni, etcd
-#  Все сегменты, кроме edge, internal: из них нет выхода в интернет.
+#  monitor 10.10.6.0/24 — наблюдение. Порты опубликованы на loopback. Сети app, data, mq, dbcluster — internal.
 #  Трафик между контейнерами дополнительно фильтруется firewall'ом (firewall/fw.sh).
 # =====================================================================
 name: tickets
@@ -131,6 +131,8 @@ services:
     build: ./services/frontend
     image: tickets/frontend:latest
     container_name: frontend
+    environment:
+      WAF_PROFILE: ${WAF_PROFILE:-normal}
     entrypoint: ["nginx", "-g", "daemon off;"]
     ports:
       - "0.0.0.0:80:8080"     # только IPv4: иначе docker-proxy пускал бы IPv6-клиентов от имени 10.10.1.1
@@ -138,14 +140,25 @@ services:
     volumes:
       - ./certs:/etc/nginx/certs:ro       # сертификат Let's Encrypt (или самоподписанный до его выпуска)
       - ./acme:/var/www/acme:ro           # проверка домена Let's Encrypt (HTTP-01)
-    mem_limit: 128m
+    mem_limit: 320m
     cpus: 1.0
     ulimits:
       nofile: { soft: 65535, hard: 65535 }
     networks:
       edge: { ipv4_address: 10.10.1.10 }
       app: { ipv4_address: 10.10.2.10 }
-    depends_on: [api-1, api-2]
+    depends_on: [haproxy]
+
+  haproxy:
+    <<: *secure
+    image: haproxy:3.2-alpine@sha256:b0277d2d1dd31051fc74fe5f81b3ed1c9df10046b43a5ec3cf7eb3ce1e7a7d62
+    container_name: haproxy
+    volumes:
+      - ./infra/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    networks:
+      app: { ipv4_address: 10.10.2.11 }
+    mem_limit: 96m
+    depends_on: [api-1, api-2, api-3]
 
   # ------------------------------------------------------------ приложение
   api-1:
@@ -172,6 +185,18 @@ services:
       app: { ipv4_address: 10.10.2.22 }
       data: { ipv4_address: 10.10.3.22 }
       mq: { ipv4_address: 10.10.4.22 }
+
+  api-3:
+    <<: *api
+    container_name: api-3
+    hostname: api-3
+    environment:
+      <<: *api-env
+      INSTANCE_NAME: api-3
+    networks:
+      app: { ipv4_address: 10.10.2.23 }
+      data: { ipv4_address: 10.10.3.23 }
+      mq: { ipv4_address: 10.10.4.23 }
 
   worker:
     <<: *secure
@@ -286,6 +311,7 @@ services:
     command: ["sh", "/usr/local/etc/redis/entrypoint.sh"]
     environment:
       REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD}
+      REDIS_MONITOR_PASSWORD: ${REDIS_MONITOR_PASSWORD}
       REDIS_ADMIN_PASSWORD: ${REDIS_ADMIN_PASSWORD}
     volumes:
       - ./infra/redis:/usr/local/etc/redis:ro
@@ -387,7 +413,138 @@ services:
       data: { ipv4_address: 10.10.3.61 }
     depends_on: [pg1, pg2]
 
+  prometheus:
+    image: prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    container_name: prometheus
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 640m
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=3d, --storage.tsdb.retention.size=2GB]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prom-data:/prometheus
+    networks:
+      monitor: { ipv4_address: 10.10.6.90 }
+      app: { ipv4_address: 10.10.2.90 }
+      data: { ipv4_address: 10.10.3.90 }
+      mq: { ipv4_address: 10.10.4.90 }
+      dbcluster: { ipv4_address: 10.10.5.90 }
+
+  grafana:
+    image: grafana/grafana@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    container_name: grafana
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 640m
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      monitor: { ipv4_address: 10.10.6.92 }
+
+  node-exporter:
+    <<: *secure
+    image: prom/node-exporter@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    container_name: node-exporter
+    mem_limit: 96m
+    command: [--path.rootfs=/host, --path.procfs=/host/proc, --path.sysfs=/host/sys]
+    volumes: ["/:/host:ro,rslave"]
+    networks:
+      monitor: { ipv4_address: 10.10.6.91 }
+
+  nginx-exporter:
+    <<: *secure
+    image: nginx/nginx-prometheus-exporter@sha256:a29a3292b9b539cdc21fae4d7d143fa337341e5891fd619c328086850b85cfbc
+    container_name: nginx-exporter
+    mem_limit: 64m
+    command: ["--nginx.scrape-uri=http://frontend:8090/stub_status"]
+    networks:
+      app: { ipv4_address: 10.10.2.91 }
+
+  redis-exporter:
+    <<: *secure
+    image: oliver006/redis_exporter@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9
+    container_name: redis-exporter
+    mem_limit: 64m
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_USER: monitor
+      REDIS_PASSWORD: ${REDIS_MONITOR_PASSWORD}
+    networks:
+      data: { ipv4_address: 10.10.3.91 }
+
+  pg1-exporter:
+    <<: *secure
+    image: prometheuscommunity/postgres-exporter@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+    container_name: pg1-exporter
+    mem_limit: 96m
+    environment:
+      DATA_SOURCE_URI: "pg1:5432/tickets?sslmode=disable"
+      DATA_SOURCE_USER: tickets_monitor
+      DATA_SOURCE_PASS: ${PG_MONITOR_PASSWORD}
+    networks:
+      data: { ipv4_address: 10.10.3.92 }
+
+  pg2-exporter:
+    <<: *secure
+    image: prometheuscommunity/postgres-exporter@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+    container_name: pg2-exporter
+    mem_limit: 96m
+    environment:
+      DATA_SOURCE_URI: "pg2:5432/tickets?sslmode=disable"
+      DATA_SOURCE_USER: tickets_monitor
+      DATA_SOURCE_PASS: ${PG_MONITOR_PASSWORD}
+    networks:
+      data: { ipv4_address: 10.10.3.93 }
+
+  splunk:
+    image: splunk/splunk@sha256:45c8805dc17fbd910665cb99c804d2dedc95c644e72196190bb9f6a614809f25
+    container_name: splunk
+    hostname: splunk
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 3g
+    cpus: 1.5
+    environment:
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD}
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}
+      SPLUNK_GENERAL_TERMS: --accept-sgt-current-at-splunk-com
+      SPLUNK_START_ARGS: --accept-license
+    ports: ["127.0.0.1:8000:8000", "127.0.0.1:8088:8088"]
+    volumes:
+      - splunketc:/opt/splunk/etc
+      - splunkvar:/opt/splunk/var
+    networks:
+      monitor: { ipv4_address: 10.10.6.93 }
+
+  fluent-bit:
+    image: fluent/fluent-bit@sha256:eea52a2acac36efb36a1c19b14adce3b739ac2fe75aaa1a2cb6947a314db4caa
+    container_name: fluent-bit
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 128m
+    environment:
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}
+    volumes:
+      - ./infra/fluent:/config:ro
+      - /var/lib/tickets-stream:/stream:ro
+      - fluent-db:/state
+    command: ["-c", "/config/fluent-bit.conf"]
+    networks:
+      monitor: { ipv4_address: 10.10.6.94 }
+
 networks:
+  monitor:
+    ipam: { config: [{ subnet: 10.10.6.0/24 }] }
   edge:
     driver_opts: { com.docker.network.bridge.name: br-edge }
     ipam: { config: [{ subnet: 10.10.1.0/24, gateway: 10.10.1.1 }] }
@@ -418,3 +575,8 @@ volumes:
   rmq1-data:
   rmq2-data:
   rmq3-data:
+  prom-data:
+  grafana-data:
+  splunketc: { external: true, name: tickets_splunketc }
+  splunkvar: { external: true, name: tickets_splunkvar }
+  fluent-db:

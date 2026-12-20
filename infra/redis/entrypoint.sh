@@ -19,6 +19,7 @@ umask 077
 cat > /tmp/users.acl <<EOF
 user default off ~* &* +@all
 user app on >${REDIS_APP_PASSWORD} ~cache:* ~hold:* ~uholds:* ~sess:* ~rl:* resetchannels +@all -@dangerous -@admin -scan
+user monitor on >${REDIS_MONITOR_PASSWORD} -@all +ping +info +client|setname +slowlog|len +latency|latest +latency|histogram +config|get +memory|stats
 user admin on >${REDIS_ADMIN_PASSWORD} ~* &* +@all
 EOF
 exec redis-server /usr/local/etc/redis/redis.conf --aclfile /tmp/users.acl

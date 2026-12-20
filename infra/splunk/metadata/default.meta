@@ -1,0 +1,9 @@
+[]
+access = read : [ * ], write : [ admin ]
+export = none
+
+[savedsearches]
+owner = admin
+
+[views]
+owner = admin

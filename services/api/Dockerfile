@@ -19,8 +19,8 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 USER 10001
 
 EXPOSE 8000
-# --forwarded-allow-ips: доверяем X-Forwarded-For только от нашего nginx (10.10.2.10)
+# --forwarded-allow-ips: доверяем X-Forwarded-For только от нашего HAProxy (10.10.2.11)
 # --timeout-keep-alive 75: дольше, чем keepalive_timeout 60s в nginx (иначе редкие 502 на POST)
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
-     "--proxy-headers", "--forwarded-allow-ips", "10.10.2.10", \
+     "--proxy-headers", "--forwarded-allow-ips", "10.10.2.11", \
      "--no-server-header", "--no-access-log", "--timeout-keep-alive", "75"]

@@ -16,7 +16,7 @@ class Settings:
         self.redis_url = os.environ["REDIS_URL"]
         self.amqp_urls = [u.strip() for u in os.environ["AMQP_URLS"].split(",") if u.strip()]  # 3 узла RabbitMQ
 
-        # Имя экземпляра (api-1 / api-2) — видно, какой экземпляр обслужил запрос
+        # Имя экземпляра (api-1 / api-2 / api-3) — видно, какой экземпляр обслужил запрос
         self.instance = os.getenv("INSTANCE_NAME", socket.gethostname())
 
         # Первый администратор создаётся при старте, если его ещё нет

@@ -11,6 +11,7 @@ if [[ ! -f .env ]]; then
   echo "    создан новый .env со случайными паролями"
 fi
 chmod 600 .env
+bash scripts/server/monitor-env.sh
 set -a; . ./.env; set +a
 
 echo "==> [2/7] TLS-сертификат"
@@ -53,7 +54,10 @@ echo "==> [5/7] Сборка образов"
 docker compose build
 
 echo "==> [6/7] Запуск контейнеров"
+bash scripts/server/install-splunk.sh
 docker compose up -d --remove-orphans
+bash scripts/server/access.sh
+bash scripts/server/logs.sh
 
 echo "==> Ожидание готовности сервисов (healthcheck)"
 for _ in $(seq 1 60); do

@@ -26,6 +26,8 @@ pause
 
 step "3. Аварийно останавливаем мастер: docker kill $LEADER  (SIGKILL, без корректного завершения)"
 T0=$(now)
+[[ "$LEADER" == pg1 || "$LEADER" == pg2 ]]
+trap 'docker start "$LEADER" >/dev/null' EXIT
 docker kill "$LEADER" >/dev/null
 note "мастер убит в $(date +%T)"
 

@@ -1,0 +1,68 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 8s
+scrape_configs:
+  - job_name: api
+    static_configs:
+      - targets: ["api-1:8000"]
+        labels: {instance: "api-1"}
+      - targets: ["api-2:8000"]
+        labels: {instance: "api-2"}
+      - targets: ["api-3:8000"]
+        labels: {instance: "api-3"}
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels: {instance: "localhost"}
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+        labels: {instance: "grafana"}
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels: {instance: "node-exporter"}
+  - job_name: nginx
+    static_configs:
+      - targets: ["nginx-exporter:9113"]
+        labels: {instance: "nginx-exporter"}
+  - job_name: haproxy
+    static_configs:
+      - targets: ["haproxy:8404"]
+        labels: {instance: "haproxy"}
+  - job_name: postgres
+    static_configs:
+      - targets: ["pg1-exporter:9187"]
+        labels: {instance: "pg1-exporter"}
+      - targets: ["pg2-exporter:9187"]
+        labels: {instance: "pg2-exporter"}
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+        labels: {instance: "redis-exporter"}
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["rmq1:15692"]
+        labels: {instance: "rmq1"}
+      - targets: ["rmq2:15692"]
+        labels: {instance: "rmq2"}
+      - targets: ["rmq3:15692"]
+        labels: {instance: "rmq3"}
+  - job_name: patroni
+    static_configs:
+      - targets: ["pg1:8008"]
+        labels: {instance: "pg1"}
+      - targets: ["pg2:8008"]
+        labels: {instance: "pg2"}
+  - job_name: etcd
+    static_configs:
+      - targets: ["etcd1:2379"]
+        labels: {instance: "etcd1"}
+      - targets: ["etcd2:2379"]
+        labels: {instance: "etcd2"}
+      - targets: ["etcd3:2379"]
+        labels: {instance: "etcd3"}
+  - job_name: fluent-bit
+    metrics_path: /api/v1/metrics/prometheus
+    static_configs:
+      - targets: ["fluent-bit:2020"]

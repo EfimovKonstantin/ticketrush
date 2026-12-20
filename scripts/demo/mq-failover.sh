@@ -26,6 +26,7 @@ queue_line
 pause
 
 step "2. Останавливаем воркер — сообщения будут накапливаться в очереди"
+trap 'docker start worker >/dev/null' EXIT
 docker stop worker >/dev/null
 make_bookings 3
 sleep 1
@@ -35,6 +36,8 @@ pause
 
 step "3. Аварийно убиваем узел-лидер очереди: docker kill $LEADER"
 T0=$(now)
+[[ "$LEADER" =~ ^rmq[123]$ ]]
+trap 'docker start "$LEADER" worker >/dev/null' EXIT
 docker kill "$LEADER" >/dev/null
 note "узел $LEADER убит в $(date +%T)"
 

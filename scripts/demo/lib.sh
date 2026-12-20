@@ -22,7 +22,7 @@ admin_login() {
   rm -f "$JAR"   # новый файл создаётся с правами 600 (у существующего curl сохранил бы старые права)
   # пароль идёт через stdin, а не аргументом curl: аргументы процессов видны в списке процессов
   jq -nc '{email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD}' \
-    | api -o /dev/null -X POST "$BASE/api/auth/login" --data-binary @-
+    | api --fail -o /dev/null -X POST "$BASE/api/auth/login" --data-binary @-
 }
 api_status() { api "$BASE/api/status" | jq -c .; }
 
@@ -78,7 +78,7 @@ make_bookings() {
     fi
     row=$((RANDOM % 12 + 1)); seat=$((RANDOM % 20 + 1))
     if [[ $(api -o /dev/null -w '%{http_code}' -X POST "$BASE/api/events/$event/holds" -d "{\"row\":$row,\"seat\":$seat}") == 201 ]]; then
-      api -o /dev/null -X POST "$BASE/api/bookings" \
+      api --fail -o /dev/null -X POST "$BASE/api/bookings" \
         -d "{\"booking_id\":\"$(cat /proc/sys/kernel/random/uuid)\",\"event_id\":$event,\"seats\":[{\"row\":$row,\"seat\":$seat}]}"
       made=$((made + 1))
       echo "    бронь: событие $event, ряд $row, место $seat"

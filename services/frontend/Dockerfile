@@ -1,5 +1,6 @@
-# nginx без root-прав (uid 101, порты 8080/8443)
-FROM nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+RUN apt-get update && apt-get install -y --no-install-recommends nginx libnginx-mod-http-modsecurity modsecurity-crs libnginx-mod-http-lua && rm -rf /var/lib/apt/lists/*
+COPY waf.conf limit.lua /etc/nginx/
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY proxy.conf /etc/nginx/proxy.conf
 COPY html/ /usr/share/nginx/html/

@@ -15,7 +15,7 @@ from redis.exceptions import RedisError
 from . import auth, bookings, cache, db, events
 from .config import settings
 from .mq import MQUnavailable, publisher
-from .security import CurrentUser, admin_user, hash_password
+from .security import CurrentUser, status_user, hash_password
 
 logging.basicConfig(
     level=logging.INFO,
@@ -76,6 +76,9 @@ app = FastAPI(
     redoc_url=None,
     openapi_url="/api/openapi.json" if settings.enable_docs else None,
 )
+from . import access, telemetry
+telemetry.install(app)
+app.include_router(access.router)
 app.include_router(auth.router)
 app.include_router(events.router)
 app.include_router(bookings.router)
@@ -178,7 +181,7 @@ async def health():
 
 
 @app.get("/api/status")
-async def status(_admin: CurrentUser = Depends(admin_user)):
+async def status(_admin: CurrentUser = Depends(status_user)):
     """Состояние зависимостей — только для администратора (не раскрываем инфраструктуру всем)."""
     result: dict = {"instance": settings.instance}
     try:

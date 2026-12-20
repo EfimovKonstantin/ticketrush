@@ -10,7 +10,7 @@ set -euo pipefail
 echo "==> Пакеты"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q ca-certificates curl gnupg conntrack ufw jq openssl unattended-upgrades
+apt-get install -y -q ca-certificates curl python3 gnupg conntrack ufw jq openssl unattended-upgrades
 
 echo "==> Автоматическая установка обновлений безопасности"
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'

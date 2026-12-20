@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 def _public(user) -> dict:
-    return {"id": user["id"], "email": user["email"], "role": user["role"]}
+    return {"id": user["id"], "email": user["email"], "role": user["role"], "permissions": user.get("permissions", [])}
 
 
 @router.post("/register", status_code=201)
@@ -54,11 +54,11 @@ async def login(body: Credentials, request: Request, response: Response):
                             headers={"Retry-After": "900"})
 
     user = await db.run(lambda c: c.fetchrow(
-        "SELECT id, email, role, password_hash FROM users WHERE email = $1", email,
+        "SELECT id, email, role, password_hash, permissions, session_version FROM users JOIN roles ON role=name WHERE email = $1 AND NOT blocked", email,
     ))
     # Администратор входит только из доверенной сети. С чужого адреса пароль даже не проверяется
     # (сверяется хэш-заглушка — время ответа то же), ответ такой же, как при неверном пароле.
-    admin_from_outside = user is not None and user["role"] == "admin" and not admin_ip_allowed(ip)
+    admin_from_outside = user is not None and user["role"] != "user" and not admin_ip_allowed(ip)
     ok = await verify_password(None if admin_from_outside or not user else user["password_hash"], body.password)
     if not user or not ok or admin_from_outside:
         # Попытки на админа извне не тратят его общий лимит — заблокировать администратору вход нельзя
@@ -86,4 +86,4 @@ async def me(user: CurrentUser | None = Depends(optional_user)):
     """Текущий пользователь или null для гостя (200, а не 401 — гость это нормальное состояние)."""
     if user is None:
         return None
-    return {"id": user.id, "email": user.email, "role": user.role}
+    return {"id": user.id, "email": user.email, "role": user.role, "permissions": user.permissions}

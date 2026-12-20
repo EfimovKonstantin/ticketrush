@@ -59,6 +59,7 @@ class CurrentUser:
     email: str
     role: str
     session_key: str
+    permissions: list[str]
 
 
 def _session_key(token: str) -> str:
@@ -70,7 +71,7 @@ async def create_session(user) -> str:
     key = _session_key(token)
     async with cache.r.pipeline(transaction=True) as p:
         p.hset(key, mapping={"uid": user["id"], "email": user["email"], "role": user["role"],
-                             "created": int(time.time())})
+                             "version": user.get("session_version", 0), "created": int(time.time())})
         p.expire(key, settings.session_ttl)
         await p.execute()
     return token
@@ -101,8 +102,14 @@ async def optional_user(request: Request) -> CurrentUser | None:
     if time.time() - int(data.get("created", time.time())) > settings.session_max_age:
         await cache.r.delete(key)
         return None
-    await cache.r.expire(key, settings.session_ttl)   # скользящее продление сессии
-    return CurrentUser(id=int(data["uid"]), email=data["email"], role=data["role"], session_key=key)
+    row = await db.run(lambda c: c.fetchrow(
+        "SELECT email,role,permissions,blocked,session_version FROM users JOIN roles ON role=name WHERE id=$1",
+        int(data["uid"])))
+    if not row or row["blocked"] or row["session_version"] != int(data.get("version", 0)):
+        await cache.r.delete(key)
+        return None
+    await cache.r.expire(key, settings.session_ttl)
+    return CurrentUser(int(data["uid"]), row["email"], row["role"], key, row["permissions"])
 
 
 async def current_user(user: CurrentUser | None = Depends(optional_user)) -> CurrentUser:
@@ -120,14 +127,19 @@ def admin_ip_allowed(ip: str) -> bool:
     return any(addr in net for net in settings.admin_networks)
 
 
-async def admin_user(request: Request, user: CurrentUser = Depends(current_user)) -> CurrentUser:
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Недостаточно прав")
-    # Даже с действующей сессией администратора (например, украденной cookie) админка
-    # работает только из доверенной сети — с самого сервера или через SSH-туннель
-    if not admin_ip_allowed(client_ip(request)):
-        raise HTTPException(status_code=403, detail="Администрирование доступно только из доверенной сети")
-    return user
+def require(permission: str):
+    async def check(request: Request, user: CurrentUser = Depends(current_user)) -> CurrentUser:
+        ip = client_ip(request)
+        if permission not in user.permissions or not admin_ip_allowed(ip):
+            await audit(user.id, "access_denied", ip, {"permission": permission})
+            raise HTTPException(403, "Недостаточно прав или недоверенная сеть")
+        return user
+    return check
+
+
+admin_user = require("events.write")
+status_user = require("status.read")
+access_user = require("users.manage")
 
 
 # ---------------------------------------------------------------- rate limiting
@@ -189,13 +201,14 @@ async def login_succeeded(email: str, ip: str) -> None:
 
 def client_ip(request: Request) -> str:
     # Реальный IP клиента: uvicorn берёт его из X-Forwarded-For, но ТОЛЬКО если запрос
-    # пришёл от нашего nginx (--forwarded-allow-ips), иначе заголовок подделывается.
+    # пришёл от нашего HAProxy (--forwarded-allow-ips), иначе заголовок подделывается.
     return request.client.host if request.client else "unknown"
 
 
 # ---------------------------------------------------------------- аудит
 async def audit(user_id: int | None, action: str, ip: str, details: dict | None = None) -> None:
     """Журнал событий безопасности (входы, неудачные попытки, действия администратора)."""
+    log.info("audit action=%s uid=%s ip=%s", action, user_id, ip)
     try:
         await db.run(
             lambda c: c.execute(

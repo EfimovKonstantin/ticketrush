@@ -1,0 +1,5 @@
+<nav>
+  <view name="ticketrush" default="true" />
+  <view name="search" />
+  <view name="alerts" />
+</nav>

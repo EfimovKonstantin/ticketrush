@@ -228,6 +228,8 @@ async def create_booking(body: BookingCreate, user: CurrentUser = Depends(curren
         await cache.delete(f"cache:booked:{event['id']}")
         raise HTTPException(status_code=503, detail="Сервис обработки заказов временно недоступен, попробуйте позже")
 
+    from .telemetry import count
+    count("booking_created")
     return await _get_booking(body.booking_id, user.id)
 
 

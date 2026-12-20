@@ -11,7 +11,14 @@
 
   let me = null;          // текущий пользователь
   let afterLogin = null;  // куда вернуться после входа
-  let timers = [];
+  let holdTimer;
+  const rights = {
+    'events.write': 'Управление событиями',
+    'users.manage': 'Управление пользователями и ролями',
+    'status.read': 'Просмотр состояния системы',
+  };
+  const can = (key) => me?.role === 'admin' || me?.permissions?.includes(key);
+  const hasAdminAccess = () => Object.keys(rights).some(can);
 
   // ------------------------------------------------------------------ утилиты
   function h(tag, attrs, ...children) {
@@ -29,13 +36,14 @@
     return el;
   }
 
-  function every(ms, fn) {
-    timers.push(setInterval(() => { fn().catch(() => {}); }, ms));
-  }
-
-  function clearTimers() {
-    timers.forEach(clearInterval);
-    timers = [];
+  function refreshButton(label, refresh) {
+    const button = h('button', { class: 'btn secondary small', onclick: async () => {
+      button.disabled = true;
+      try { await refresh(); }
+      catch (err) { toast(err.message, 'error'); }
+      finally { button.disabled = false; }
+    } }, label);
+    return button;
   }
 
   let toastTimer = null;
@@ -103,7 +111,7 @@
     const items = [link('#/', 'Афиша')];
     if (me) {
       items.push(link('#/bookings', 'Мои брони'));
-      if (me.role === 'admin') items.push(link('#/admin', 'Админка'));
+      if (hasAdminAccess()) items.push(link('#/admin', 'Админка'));
       items.push(h('span', { class: 'who' }, me.email));
       items.push(h('button', { class: 'btn secondary small', onclick: logout }, 'Выйти'));
     } else {
@@ -141,10 +149,10 @@
       h('div', { class: 'page-head' },
         h('h1', {}, 'Афиша'),
         // откуда пришёл ответ — служебная информация, покупателям её не показываем
-        me && me.role === 'admin'
+        can('status.read')
           ? h('span', {
               class: 'badge ' + (fromCache ? 'ok' : 'info'),
-              title: 'Видно только администратору. Кэш хранится 30 с — обновите страницу, и ответ придёт из Redis',
+              title: 'Кэш хранится 30 секунд',
             }, fromCache ? 'X-Cache: HIT — из Redis' : 'X-Cache: MISS — из PostgreSQL')
           : null),
       data.length
@@ -176,7 +184,8 @@
         render();
       } catch (e) {
         if (e.status === 404) {
-          clearTimers();
+          if (!head.isConnected) return;
+          clearInterval(holdTimer);
           view.replaceChildren(h('h2', {}, 'Событие не найдено'), h('a', { href: '#/' }, '← К афише'));
         } else {
           toast(e.message, 'error');
@@ -190,6 +199,7 @@
         h('div', {},
           h('h1', {}, ev.title),
           h('div', { class: 'muted' }, `${ev.venue} · ${fmtDate(ev.starts_at)} · ${fmtRub(ev.price_rub)} за место`)),
+        refreshButton('Обновить места', () => !busy && refresh()),
         h('a', { href: '#/' }, '← Афиша')));
 
       const booked = new Set(state.booked.map(([r, s]) => key(r, s)));
@@ -259,6 +269,7 @@
     }
 
     async function book() {
+      if (busy) return;
       busy = true;
       render();
       try {
@@ -277,21 +288,27 @@
     }
 
     await refresh();
-    every(3000, refresh);   // видно, как другие покупатели занимают места
-    every(1000, async () => {
+    if (!head.isConnected) return;
+    holdTimer = setInterval(() => {
       if (state && state.mine_ttl > 0) {
         state.mine_ttl -= 1;
         const t = document.getElementById('hold-timer');
         if (t) t.textContent = fmtTtl(state.mine_ttl);
+        if (!state.mine_ttl && !busy) {
+          state.mine = [];
+          render();
+          toast('Время выбора истекло. Обновите места.');
+        }
       }
-    });
+    }, 1000);
   }
 
   // ------------------------------------------------------------------ мои брони
   async function viewBookings() {
     if (needLogin('#/bookings')) return;
     const box = h('div');
-    view.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, 'Мои брони')), box);
+    view.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, 'Мои брони'),
+      refreshButton('Обновить брони', refresh)), box);
 
     async function cancel(bookingId) {
       try {
@@ -326,7 +343,6 @@
     }
 
     await refresh();
-    every(2000, refresh);   // статус PENDING → CONFIRMED меняет воркер, страница это подхватывает
   }
 
   // ------------------------------------------------------------------ вход / регистрация
@@ -370,10 +386,99 @@
   }
 
   // ------------------------------------------------------------------ администрирование
+  async function loadAccess(box) {
+    const refresh = () => loadAccess(box);
+    const head = h('div', { class: 'page-head' }, h('h2', {}, 'Пользователи и роли'),
+      refreshButton('Обновить список', refresh));
+    let data;
+    try {
+      data = (await api('GET', '/admin/access')).data;
+    } catch (err) {
+      box.replaceChildren(head, h('p', {}, err.message));
+      return;
+    }
+    if (!can('users.manage')) return;
+    const { users, roles } = data;
+    async function save(method, path, body) {
+      if (box.inert || !can('users.manage')) return;
+      box.inert = true;
+      try {
+        await api(method, '/admin/' + path, body);
+        toast('Изменения сохранены', 'ok');
+        if (!box.isConnected) return;
+        const previous = Object.keys(rights).filter(can).join();
+        await loadMe();
+        if (!box.isConnected) return;
+        if (previous !== Object.keys(rights).filter(can).join()) await router();
+        else await refresh();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        box.inert = false;
+      }
+    }
+
+    const roleSelect = (selected, label) => h('select', { 'aria-label': label, required: true },
+      roles.map(({ name }) => h('option', { value: name, selected: selected === name }, name)));
+    const check = (text, input) => h('label', { class: 'check' }, input, text);
+    const editor = h('div', { class: 'panel' });
+    function editRole(role) {
+      const name = h('input', { required: true, value: role?.name, readonly: !!role });
+      const boxes = Object.keys(rights).map((key) => h('input', {
+        type: 'checkbox', value: key, checked: role?.permissions.includes(key),
+      }));
+      editor.replaceChildren(h('h3', {}, role ? 'Изменить права' : 'Новая роль'),
+        h('form', { class: 'stack', onsubmit: (e) => {
+          e.preventDefault();
+          const value = name.value.trim();
+          if (!value || (!role && roles.some((r) => r.name.toLowerCase() === value.toLowerCase()))) {
+            toast('Укажите уникальное название роли', 'error');
+            return;
+          }
+          save('POST', 'roles', { name: value, permissions: boxes.filter((b) => b.checked).map((b) => b.value) });
+        } }, h('label', {}, 'Название роли', name),
+        boxes.map((b) => check(rights[b.value], b)),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn' }, role ? 'Сохранить права' : 'Создать роль'),
+          role && h('button', { class: 'btn secondary', type: 'button', onclick: () => editRole() }, 'Отмена'))));
+    }
+    editRole();
+    const list = h('div', { class: 'panel' }, h('h3', {}, 'Роли'), roles.map((role) =>
+      h('div', { class: 'access-row' },
+        h('div', {}, h('strong', {}, role.name),
+          h('div', { class: 'muted small' }, role.permissions.map((p) => rights[p] || p).join(', ') || 'Без прав администрирования')),
+        ['admin', 'user'].includes(role.name) ? h('span', { class: 'badge' }, 'Системная')
+          : h('button', { class: 'btn secondary small', onclick: () => {
+            editRole(role);
+            editor.scrollIntoView({ block: 'nearest' });
+          } }, 'Изменить'))));
+
+    const email = h('input', { type: 'email', required: true, maxlength: 254 });
+    const password = h('input', { type: 'password', required: true, minlength: 12, maxlength: 128, autocomplete: 'new-password' });
+    const role = roleSelect('user', 'Роль нового пользователя');
+    const create = h('form', { class: 'inline-grid', onsubmit: (e) => {
+      e.preventDefault();
+      save('POST', 'users', { email: email.value.trim(), password: password.value, role: role.value });
+    } }, h('label', {}, 'Электронная почта', email), h('label', {}, 'Пароль от 12 символов', password),
+    h('label', {}, 'Роль', role), h('button', { class: 'btn' }, 'Создать пользователя'));
+    const rows = users.map((user) => {
+      const select = roleSelect(user.role, 'Роль для ' + user.email);
+      const blocked = h('input', { type: 'checkbox', checked: user.blocked });
+      return h('form', { class: 'access-row', onsubmit: (e) => {
+        e.preventDefault();
+        save('PUT', 'users/' + encodeURIComponent(user.id), { role: select.value, blocked: blocked.checked });
+      } }, h('strong', {}, user.email), select, check('Заблокирован', blocked),
+      h('button', { class: 'btn small' }, 'Сохранить'));
+    });
+    box.replaceChildren(head, h('div', { class: 'access-grid' }, list, editor),
+      h('div', { class: 'panel mt' }, h('h3', {}, 'Новый пользователь'), create),
+      h('div', { class: 'panel mt' }, h('h3', {}, 'Пользователи'), rows));
+  }
+
   async function viewAdmin() {
     if (needLogin('#/admin')) return;
-    if (me.role !== 'admin') {
-      view.replaceChildren(h('h2', {}, 'Раздел доступен только администратору'));
+    if (!hasAdminAccess()) {
+      view.replaceChildren(h('h2', {}, 'Нет доступа к администрированию'));
       return;
     }
     const statusBox = h('div', { class: 'status-grid' });
@@ -381,15 +486,24 @@
     const formBox = h('div', { class: 'panel mt' });
     let editing = null;
 
-    view.replaceChildren(
-      h('h1', {}, 'Администрирование'),
-      h('h2', {}, 'Состояние системы'),
-      h('p', { class: 'muted small' }, 'Обновляется каждые 2 секунды — удобно наблюдать переключение узлов при отказах.'),
-      statusBox,
-      h('h2', {}, 'События'),
-      tableBox,
-      formBox,
-    );
+    view.replaceChildren(h('h1', {}, 'Администрирование'));
+    const tasks = [];
+    if (can('status.read')) {
+      view.append(h('div', { class: 'page-head' }, h('h2', {}, 'Состояние системы'),
+        refreshButton('Обновить состояние', refreshStatus)), statusBox);
+      tasks.push(refreshStatus());
+    }
+    if (can('users.manage')) {
+      const box = h('div');
+      view.append(box);
+      tasks.push(loadAccess(box));
+    }
+    if (can('events.write')) {
+      view.append(h('h2', {}, 'События'), tableBox, formBox);
+      renderForm();
+      tasks.push(refreshEvents().catch((err) => { tableBox.textContent = err.message; }));
+    }
+    await Promise.all(tasks);
 
     async function refreshStatus() {
       try {
@@ -484,9 +598,6 @@
       formBox.replaceChildren(h('h2', {}, ev ? `Редактирование события #${ev.id}` : 'Новое событие'), form);
     }
 
-    renderForm();
-    await Promise.all([refreshStatus(), refreshEvents()]);
-    every(2000, refreshStatus);
   }
 
   // ------------------------------------------------------------------ маршрутизация
@@ -500,7 +611,7 @@
   ];
 
   async function router() {
-    clearTimers();
+    clearInterval(holdTimer);
     renderNav();
     const hash = location.hash || '#/';
     for (const [re, handler] of routes) {

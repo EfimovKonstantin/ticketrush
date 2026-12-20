@@ -1,0 +1,81 @@
+<form version="1.1" refresh="60">
+  <label>TicketRush Operations</label>
+  <fieldset submitButton="false">
+    <input type="time" token="window">
+      <label>Time range</label>
+      <default>
+        <earliest>-60m@m</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+  </fieldset>
+  <row>
+    <panel>
+      <chart>
+        <title>Events by service</title>
+        <search>
+          <query><![CDATA[index=main sourcetype=ticketrush | spath path=service output=svc | spath path=log output=msg
+| stats count AS Events by svc | sort - Events | rename svc AS Service]]></query>
+          <earliest>$window.earliest$</earliest>
+          <latest>$window.latest$</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+      </chart>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <chart>
+        <title>Frontend HTTP 429 events</title>
+        <search>
+          <query><![CDATA[index=main sourcetype=ticketrush | spath path=service output=svc | spath path=log output=msg
+| where svc="frontend" AND like(msg,"% 429 %") | timechart count AS Events]]></query>
+          <earliest>$window.earliest$</earliest>
+          <latest>$window.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+      </chart>
+    </panel>
+    <panel>
+      <chart>
+        <title>API failures by instance</title>
+        <search>
+          <query><![CDATA[index=main sourcetype=ticketrush | spath path=service output=svc | spath path=log output=msg
+| where svc="health" AND in(msg,"api-1 DOWN","api-2 DOWN","api-3 DOWN") | eval instance=mvindex(split(msg," "),0) | timechart count by instance]]></query>
+          <earliest>$window.earliest$</earliest>
+          <latest>$window.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+      </chart>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <chart>
+        <title>Authentication requests by HTTP status</title>
+        <search>
+          <query><![CDATA[index=main sourcetype=ticketrush | spath path=service output=svc | spath path=log output=msg
+| where svc="frontend"
+| rex field=msg "[A-Z]+ /api/auth/[^ ]+ HTTP/[0-9.]+. (?<status>[0-9]{3}) "
+| where isnotnull(status) | timechart count by status]]></query>
+          <earliest>$window.earliest$</earliest>
+          <latest>$window.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+      </chart>
+    </panel>
+    <panel>
+      <chart>
+        <title>WAF events by service</title>
+        <search>
+          <query><![CDATA[index=main sourcetype=ticketrush | spath path=service output=svc | spath path=log output=msg
+| where lower(svc)="waf" OR match(msg,"(?i)\\b(waf|modsecurity)\\b")
+| timechart count by svc]]></query>
+          <earliest>$window.earliest$</earliest>
+          <latest>$window.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+      </chart>
+    </panel>
+  </row>
+</form>
