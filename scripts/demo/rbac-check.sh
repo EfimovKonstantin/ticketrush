@@ -22,7 +22,7 @@ request() {
   if [[ $method != GET ]]; then
     data=(-H 'Content-Type: application/json' --data-binary @-)
   fi
-  code=$(curl -q -sS --max-time 15 -b "$jar" -c "$jar" \
+  code=$(curl -q -sS --resolve "$DOMAIN:443:127.0.0.1" --max-time 15 -b "$jar" -c "$jar" \
     -X "$method" "${data[@]}" -o "$body" -w '%{http_code}' "$BASE/api/$path") ||
     fail "$method /api/$path: ошибка curl"
   [[ $code =~ ^($expected)$ ]] || fail "$method /api/$path: HTTP $code, ожидался $expected"

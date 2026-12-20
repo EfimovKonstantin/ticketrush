@@ -7,6 +7,8 @@
 - Откройте [афишу](https://ticketrush.mooo.com/) под покупателем, выберите событие со свободными местами. Подготовьте вкладки [Prometheus Targets](http://localhost:9090/targets), [Grafana](http://localhost:3000) и [Splunk](http://localhost:8000). Заранее войдите, проверьте статус Trial в Settings → Licensing.
 - В редакторе откройте `docker-compose.yml`, `scripts/deploy.sh`, `scripts/server/up.sh`, `db/schema.sql`, `docs/final-architecture.md`, `firewall/rules.conf` и локальные протоколы из docs/evidence-final. Подготовьте в Grafana панели API и HAProxy, в Splunk — TicketRush и Triggered Alerts.
 
+Сценарии balance, ha-api, rbac-check и waf выполняются на VPS. Они направляют домен на локальный порт 443 через curl --resolve, чтобы не зависеть от внешнего DNS. Проверка сертификата, WAF и балансировщик остаются в цепочке. Доступность из интернета показывайте отдельно в браузере.
+
 ## Ход показа
 
 **0:00–0:30 · 1. Задача.** На афише объясните, как два покупателя могут выбрать одно место. Покажите, где покупатель видит удержание места и где затем найдёт билет.

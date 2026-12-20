@@ -5,7 +5,7 @@ url=https://$DOMAIN/api/hello
 expect() {
   local expected=$1
   shift
-  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@" "$url")
+  code=$(curl -sS --resolve "$DOMAIN:443:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$@" "$url")
   echo "expected=$expected actual=$code"
   [[ $code == "$expected" ]]
 }
