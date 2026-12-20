@@ -38,4 +38,4 @@ curl -fsS https://ticketrush.mooo.com/api/hello
 index=main sourcetype=ticketrush | spath path=service output=svc | stats count by svc
 ```
 
-В Triggered Alerts сопоставьте время *Warning - HTTP rate limit (429)* с шагом 8. Правила из `infra/splunk/default/savedsearches.conf` проверяют минутное окно с задержкой в 20 секунд. Для *Critical - API unavailable* покажите сохранённое срабатывание, если есть, либо условие DOWN от сервиса health. Если уведомления ещё нет, покажите событие и отдельно правило.
+В Triggered Alerts сопоставьте время *Warning - HTTP rate limit (429)* с шагом 8. Правила из `infra/splunk/default/savedsearches.conf` проверяют минутное окно с задержкой в 20 секунд. Для *Critical - API replica offline* покажите сохранённое срабатывание, если есть, либо условие DOWN от сервиса health. Если уведомления ещё нет, покажите событие и отдельно правило.
