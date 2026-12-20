@@ -71,7 +71,7 @@ def grafana(browser):
         # Grafana scrolls inside the app and renders offscreen panels lazily.
         rows = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in panels)
         page.set_viewport_size({"width": 1920, "height": 220 + rows * 40})
-        page.goto(f"{origin}/d/{uid}/{uid}?kiosk", wait_until="domcontentloaded")
+        page.goto(f"{origin}/d/{uid}/{uid}?kiosk&from=now-30m&to=now", wait_until="domcontentloaded")
         for panel in panels:
             page.get_by_text(panel["title"], exact=True).first.wait_for()
         capture(page, "grafana-" + uid)

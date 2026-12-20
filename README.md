@@ -7,6 +7,8 @@
 
 **Рабочая версия:** https://ticketrush.mooo.com/
 
+[Архитектура](docs/final-architecture.md) · [Результаты проверок](docs/final-results.md) · [Сценарии](docs/final-checklist.md) · [Ротация TLS](docs/tls-rotation.md)
+
 ## Из чего состоит
 
 27 сервисов (один одноразовый) в `docker-compose.yml`, 6 сегментов сети (`edge`, `app`, `data`, `mq`, `dbcluster`, `monitor`),
@@ -77,8 +79,9 @@ ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 8000:127.0.0.1:8000 hlse
 - Prometheus — http://127.0.0.1:9090/targets
 - Splunk — http://127.0.0.1:8000/en-US/app/ticketrush/ticketrush
 - Для Grafana и Splunk используется логин `admin`. Пароли находятся на сервере в `.env` в полях `GRAFANA_PASSWORD` и `SPLUNK_PASSWORD`.
-- Запрос Splunk для проверки охвата — `index=main sourcetype=ticketrush | spath | stats count by service`.
+- Запрос Splunk для проверки охвата — `index=main sourcetype=ticketrush | spath path=service output=svc | stats count by svc`.
 - Системная служба `tickets-stream` читает журналы Docker и отобранные события хоста. Fluent Bit отправляет их в HEC. Внутренние журналы Splunk доступны в `index=_internal`.
+- В Splunk откройте Activity → Triggered Alerts. В окне от 80 до 20 секунд назад проверяются события DOWN и 429. Уведомления появляются через 20–80 секунд плюс задержка обработки. Включено отслеживание в интерфейсе, внешняя отправка не настроена.
 - Миграция `db/access.sql` добавляет роли и блокировку. Управление доступно администратору из доверенной сети. Права роли читаются из PostgreSQL, смена роли или блокировка отзывают сессии.
 
 ## Проверки и демонстрация сценариев
@@ -96,6 +99,8 @@ ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 8000:127.0.0.1:8000 hlse
 | `bash scripts/demo/mq-failover.sh` | отказ узла RabbitMQ → сообщения не теряются |
 | `bash scripts/demo/restore-check.sh` | резервная копия и восстановление в отдельную базу |
 | `bash scripts/demo/crash-restart.sh` | падение процесса → автоматический перезапуск |
+| `bash scripts/demo/access-tls.sh` | сертификат, HSTS, проверка IP-ACL с модельными адресами |
+| `bash scripts/demo/monitor-check.sh` | сводка Prometheus и Splunk |
 | `bash scripts/demo/balance.sh` | распределение 9 запросов |
 | `bash scripts/demo/ha-api.sh` | отключение api-3 на 25 секунд, работа оставшихся реплик и восстановление |
 | `bash scripts/demo/rbac-check.sh` | выдача прав, отказ в доступе, блокировка |

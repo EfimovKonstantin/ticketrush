@@ -67,6 +67,24 @@ jq -e --argjson id "$id" --arg role "$role" '.id == $id and .role == $role' "$bo
   fail "Сессия менеджера не подтверждена"
 request "$manager" GET status 403
 
+step "Проверка CRUD и немедленного отзыва права в активной сессии"
+event='{"title":"Demo RBAC","venue":"Hall A","starts_at":"2030-01-02T15:00:00Z","price_rub":350}'
+jq -c '. + {rows:3,seats_per_row:10}' <<< "$event" | request "$manager" POST admin/events 201
+eid=$(jq -er '.id' "$body")
+request "$manager" GET "events/$eid" 200
+jq -e '.price_rub==350' "$body" >/dev/null
+jq -c '.price_rub=450' <<< "$event" | request "$manager" PUT "admin/events/$eid" 200
+request "$manager" GET "events/$eid" 200
+jq -e '.price_rub==450' "$body" >/dev/null
+echo "INSERT + SELECT + UPDATE: event $eid price 350 -> 450"
+jq -nc --arg name "$role" '{name:$name, permissions:[]}' | request "$admin" POST admin/roles 200
+request "$manager" DELETE "admin/events/$eid" 403 </dev/null
+echo "DELETE after revocation: 403"
+jq -nc --arg name "$role" '{name:$name, permissions:["events.write"]}' | request "$admin" POST admin/roles 200
+request "$manager" DELETE "admin/events/$eid" 204 </dev/null
+request "$manager" GET "events/$eid" 404
+echo "DELETE after permission restored: 204, GET: 404"
+
 step "Блокировка, проверка старой сессии и повторного входа"
 set_manager true
 request "$manager" GET auth/me '200|401|403'

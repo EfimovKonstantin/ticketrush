@@ -66,6 +66,7 @@ for _ in $(seq 1 60); do
   echo "    ещё не готовы: $pending"
   sleep 5
 done
+[[ -z $pending ]] || { echo "Healthcheck timeout: $pending" >&2; exit 1; }
 docker compose ps --format 'table {{.Name}}\t{{.Status}}'
 
 echo "==> [7/7] Сертификат Let's Encrypt"
@@ -75,4 +76,4 @@ else
   echo "    DOMAIN не задан в .env — остаётся самоподписанный сертификат"
 fi
 echo
-echo "Готово: https://${DOMAIN:-$PUBLIC_HOST}/   (админ: ${ADMIN_EMAIL}, пароль — ADMIN_PASSWORD в ${ROOT}/.env)"
+echo "Готово: https://${DOMAIN:-$PUBLIC_HOST}/"

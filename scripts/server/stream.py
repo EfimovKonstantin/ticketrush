@@ -10,7 +10,7 @@ mail = re.compile(r'[\w.+-]+@[\w.-]+')
 
 def emit(service, msg):
     msg = msg.strip()
-    if not msg or sensitive.search(msg):
+    if not msg or sensitive.search(msg) or "flush chunk" in msg:
         return
     if 'ModSecurity:' in msg:
         msg = 'WAF ModSecurity ' + ' '.join(re.findall(r'\[(?:id|msg) "[^"]+"\]',msg)[:2])
@@ -32,7 +32,7 @@ while True:
             name, path, *state = line.split()
             name = name.lstrip('/')
             services[name] = state
-            if name in ('fluent-bit','splunk'):
+            if name == 'splunk':
                 continue
             try:
                 with open(path,'rb') as f:
@@ -49,12 +49,13 @@ while True:
                             msg = json.loads(raw)['log']
                         except (ValueError, KeyError):
                             continue
-                        emit(name,msg)
+                        if name != "fluent-bit" or "[error]" in msg or "[ warn]" in msg:
+                            emit(name,msg)
                     offsets[name] = st.st_ino, f.tell()
             except FileNotFoundError:
                 continue
     for name in ('api-1','api-2','api-3'):
-        if services.get(name) != ['running','healthy']:
+        if services.get(name) not in (['running','healthy'], ['running','starting']):
             emit('health',name+' DOWN')
     now = int(time.time())
     journal = subprocess.run(['journalctl','--since=@'+str(last),'--until=@'+str(now),'-o','cat','--no-pager','-g','MICROSEG-DROP|sshd|UFW BLOCK|Failed publickey|Accepted publickey|Out of memory|oom-kill','--quiet'], stdout=subprocess.PIPE, text=True, timeout=10)

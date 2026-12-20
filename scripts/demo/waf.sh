@@ -18,3 +18,5 @@ WAF_PROFILE=strict docker compose up -d --no-deps frontend
 sleep 3
 for i in {1..10}; do expect 200; done
 expect 429
+# Let the host collector persist the event before Compose removes this container.
+sleep 8
