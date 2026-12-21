@@ -7,6 +7,8 @@
 
 **Рабочая версия:** https://ticketrush.mooo.com/
 
+**[Защита с другого ноутбука · деплой, проверка стенда и демонстрации по слайдам](docs/final-demo.md)** · [Команды на одной странице (PDF)](docs/defense-commands.pdf)
+
 [Архитектура](docs/final-architecture.md) · [Результаты проверок](docs/final-results.md) · [Сценарии](docs/final-checklist.md) · [Ротация TLS](docs/tls-rotation.md)
 
 ## Из чего состоит
@@ -61,9 +63,9 @@ PUBLIC_HOST=<IP сервера> DOMAIN=<домен или пусто> bash scrip
 ## После запуска
 
 - Сайт: `https://<домен или IP>/`. Демо-события создаются при первом запуске (`db/seed.sql`).
-- Логин и пароль администратора: `grep ADMIN_ /opt/tickets/.env` на сервере.
-- Админка открывается только из доверенной сети (`ADMIN_ALLOWED_NETWORKS` в `.env`: сам сервер и
-  SSH-туннель). Со своего компьютера — через SOCKS-прокси: `ssh -D 1080 -N <ssh-хост>`, затем
+- Учётные данные администратора хранятся на сервере в `.env`. Войдите до начала показа экрана.
+- Для админки нужен источник из `ADMIN_ALLOWED_NETWORKS` в `.env`. Подойдёт VPN с разрешённым выходным адресом
+  или SSH-туннель. Для туннеля выполните `ssh -D 1080 -N <ssh-хост>`, затем настройте
   браузер с прокси `socks5://127.0.0.1:1080`.
 
 ## Доступ к мониторингу
@@ -98,7 +100,7 @@ ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 8000:127.0.0.1:8000 hlse
 | `bash scripts/demo/pg-failover.sh` | отказ мастера PostgreSQL → переключение на реплику |
 | `bash scripts/demo/mq-failover.sh` | отказ узла RabbitMQ → сообщения не теряются |
 | `bash scripts/demo/restore-check.sh` | резервная копия и восстановление в отдельную базу |
-| `bash scripts/demo/crash-restart.sh` | падение процесса → автоматический перезапуск |
+| `bash scripts/demo/crash-restart.sh api-1` | падение процесса одной реплики API → автоматический перезапуск |
 | `bash scripts/demo/access-tls.sh` | сертификат, HSTS, проверка IP-ACL с модельными адресами |
 | `bash scripts/demo/monitor-check.sh` | сводка Prometheus и Splunk |
 | `bash scripts/demo/balance.sh` | распределение 9 запросов |
