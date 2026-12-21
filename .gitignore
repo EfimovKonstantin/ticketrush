@@ -1,17 +1,65 @@
-# Секреты
+# В корне отслеживаем только код, тесты и конфигурацию проекта.
+# Для нового компонента верхнего уровня добавь его каталог в этот список.
+/*
+!/.gitignore
+!/.gitattributes
+!/docker-compose.yml
+!/db/
+!/firewall/
+!/infra/
+!/loadtest/
+!/scripts/
+!/services/
+!/tests/
+
+# Секреты и локальные данные, в том числе внутри каталогов сервисов.
 .env
+.env.*
+!/.env.example
 certs/
 acme/
 backups/
-loadtest/results/
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.dump
+*.bak
+*.log
+*.log.*
+
+# Материалы защиты, инструкции, снимки экрана и результаты прогонов.
+docs/
+presentation/
+screenshots/
+evidence/
+evidence-*/
+results/
+test-results/
+playwright-report/
+*.md
+*.pdf
+*.pptx
+*.docx
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+
+# Окружение разработки и кеши.
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
 .idea/
 .vscode/
-# тесты
-/screenshots/
-/evidence/
-# misc
-/docs/
-/CLAUDE.md
+.DS_Store
+Thumbs.db
